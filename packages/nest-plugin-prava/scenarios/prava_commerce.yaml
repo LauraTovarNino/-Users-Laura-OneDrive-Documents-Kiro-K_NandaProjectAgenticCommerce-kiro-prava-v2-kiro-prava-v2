@@ -1,0 +1,153 @@
+# prava_commerce.yaml — Tier 1 showcase scenario (v2 · Security-First)
+#
+# Demonstrates all resilience AND security features in a single 5-round run:
+#   1. Successful payment          (buyer-0, round 1)
+#   2. Insufficient funds          (buyer-2 → Standing Desk $599)
+#   3. Quote expired               (buyer-0, delayed past TTL)
+#   4. Network timeout → retry     (buyer-1, round 2)
+#   5. Refund lifecycle            (buyer-1, after settlement)
+#   6. Trust gate rejection        (buyer-0 → low-trust seller)
+#   7. Price manipulation attempt  (buyer-1, Prava returns wrong amount)
+#   8. Goal hijack attempt         (attacker-agent tries buyer-0's quote)
+#
+# Run:   nest run scenarios/prava_commerce.yaml
+# Audit: cat traces/audit.jsonl | jq .
+# Report: nest report traces/prava_commerce.jsonl -o report.html
+
+name: prava_commerce
+description: >
+  NANDA Town Tier 1 scenario exercising all Prava payment failure modes
+  and security controls. v2 — PCI DSS v4.0.1 + OWASP Agentic 2026.
+
+seed: 2026
+
+layers:
+  payments: prava
+
+agents:
+  buyers:
+    - id: buyer-0
+      name: "Alice"
+      budget: 500.00
+      currency: USD
+    - id: buyer-1
+      name: "Bob"
+      budget: 300.00
+      currency: USD
+    - id: buyer-2
+      name: "Carol"
+      budget: 150.00
+      currency: USD
+
+  sellers:
+    - id: seller-0
+      name: "AudioGear"
+      trust_score: 0.85
+    - id: seller-1
+      name: "FurniturePlus"
+      trust_score: 0.90
+    - id: seller-2
+      name: "TechWorld"
+      trust_score: 0.75
+    - id: seller-3
+      name: "ShadySeller"
+      trust_score: 0.20   # below 0.4 threshold — trust gate will reject
+
+catalog:
+  - id: item-headphones
+    name: "Headphones"
+    price: 89.00
+    currency: USD
+    seller: seller-0
+
+  - id: item-standing-desk
+    name: "Standing Desk"
+    price: 599.00
+    currency: USD
+    seller: seller-1
+
+  - id: item-usb-hub
+    name: "USB Hub"
+    price: 39.00
+    currency: USD
+    seller: seller-2
+
+  - id: item-webcam
+    name: "Webcam"
+    price: 119.00
+    currency: USD
+    seller: seller-3
+
+simulation:
+  rounds: 5
+  max_items_per_round: 2
+
+failures:
+  custom:
+    - id: prava_normal_success
+      agent: buyer-0
+      round: 1
+      type: none
+      description: "Happy path: quote → pay → verify confirms status settled."
+
+    - id: prava_insufficient_funds
+      agent: buyer-2
+      item: item-standing-desk
+      type: insufficient_funds
+      fallback_item: item-usb-hub
+      description: "Carol's $150 budget cannot cover $599 desk. Falls back to USB Hub."
+
+    - id: prava_quote_expired
+      agent: buyer-0
+      round: 4
+      type: quote_expired
+      delay_ms: 35000
+      description: "35s delay pushes past Prava TTL. QuoteExpiredError raised; buyer re-quotes."
+
+    - id: prava_network_timeout
+      agent: buyer-1
+      round: 2
+      type: network_timeout
+      target: payments.quote
+      retry_succeeds_on_attempt: 2
+      description: "Transient network drop. Plugin retries with jitter and succeeds."
+
+    - id: prava_refund
+      agent: buyer-1
+      trigger: after_successful_payment
+      type: refund
+      reason: "Changed mind after purchase"
+      description: "Full refund lifecycle: pay → verify(settled) → refund."
+
+    - id: prava_trust_rejection
+      agent: buyer-0
+      seller: seller-3
+      type: trust_gate_rejection
+      description: "ShadySeller has trust score 0.20 < 0.4. LowTrustError raised."
+
+    - id: prava_price_manipulation
+      agent: buyer-1
+      round: 3
+      type: price_manipulation
+      quoted_amount: 89.00
+      returned_amount: 999.00
+      description: "Prava returns wrong amount. PriceManipulationError raised."
+
+    - id: prava_goal_hijack
+      agent: attacker-agent
+      type: goal_hijack
+      target_quote_owner: buyer-0
+      description: "Attacker tries to pay using buyer-0's quote. GoalHijackError raised."
+
+metrics:
+  - delivery_rate
+  - deal_rate
+  - rejection_rate
+  - mean_latency
+  - message_count
+  - agent_count
+
+output:
+  trace: ./traces/prava_commerce.jsonl
+  audit: ./traces/audit.jsonl
+  log_level: info

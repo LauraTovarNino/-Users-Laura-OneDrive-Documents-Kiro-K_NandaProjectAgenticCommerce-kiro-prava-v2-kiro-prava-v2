@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with dev dependencies
+        run: pip install "packages/nest-plugin-prava[dev]"
+
+      # Static analysis — must pass before tests
+      - name: mypy strict
+        run: mypy --strict src/nest_plugin_prava/
+
+      - name: ruff lint
+        run: ruff check src/ tests/
+
+      # Unit tests — zero network, coverage gate ≥ 90%
+      - name: Unit tests with coverage
+        run: |
+          pytest tests/test_plugin.py tests/test_client.py \
+                 tests/test_security.py tests/test_validation.py \
+                 --cov=nest_plugin_prava \
+                 --cov-report=term-missing \
+                 --cov-fail-under=90 \
+                 -v
+
+      # Integration tests — only when secret is available (skipped in forks)
+      - name: Integration tests
+        if: ${{ env.PRAVA_API_KEY != '' }}
+        run: pytest tests/test_integration.py -m integration -v
+        env:
+          PRAVA_API_KEY: ${{ secrets.PRAVA_API_KEY }}
+          PRAVA_ENV: sandbox
