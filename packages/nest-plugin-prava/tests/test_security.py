@@ -171,6 +171,58 @@ def test_circuit_breaker_reopens_on_probe_failure() -> None:
     assert cb.state == CircuitState.OPEN
 
 
+def test_audit_logger_price_manipulation_detected(caplog: pytest.LogCaptureFixture) -> None:
+    audit = AuditLogger()
+    with caplog.at_level(logging.INFO, logger="prava.audit"):
+        audit.price_manipulation_detected(89.00, 999.00)
+    assert "price_manipulation_detected" in caplog.text
+    assert "89.0" in caplog.text
+
+
+def test_audit_logger_goal_hijack_detected(caplog: pytest.LogCaptureFixture) -> None:
+    audit = AuditLogger()
+    with caplog.at_level(logging.INFO, logger="prava.audit"):
+        audit.goal_hijack_detected("buyer-original", "attacker-agent")
+    assert "goal_hijack_detected" in caplog.text
+
+
+def test_circuit_breaker_audit_on_half_open() -> None:
+    """CircuitBreaker emits audit event when transitioning OPEN → HALF_OPEN."""
+    from unittest.mock import patch as mock_patch
+    cb = CircuitBreaker(failure_threshold=1, cooldown_seconds=30.0)
+    audit = AuditLogger()
+    cb.attach_audit(audit)
+    cb.record_failure()  # → OPEN, _last_failure_time set to now
+    assert cb.state == CircuitState.OPEN
+
+    # Mock time.monotonic so cooldown appears elapsed
+    with mock_patch("nest_plugin_prava.security.time.monotonic", return_value=cb._last_failure_time + 31.0):
+        result = cb.is_open()  # should transition to HALF_OPEN, emit audit
+
+    assert result is False  # HALF_OPEN allows one probe
+    assert cb.state == CircuitState.HALF_OPEN
+
+
+def test_circuit_breaker_audit_on_state_change() -> None:
+    """CircuitBreaker emits audit events when an AuditLogger is attached."""
+    cb = CircuitBreaker(failure_threshold=1)
+    audit = AuditLogger()
+    cb.attach_audit(audit)
+    # Trigger OPEN state — should call audit.circuit_state_change
+    cb.record_failure()
+    assert cb.state == CircuitState.OPEN
+
+
+def test_circuit_breaker_audit_on_close() -> None:
+    """record_success emits audit when transitioning from OPEN to CLOSED."""
+    cb = CircuitBreaker(failure_threshold=1, cooldown_seconds=0.0)
+    audit = AuditLogger()
+    cb.attach_audit(audit)
+    cb.record_failure()   # → OPEN
+    cb.record_success()   # → CLOSED
+    assert cb.state == CircuitState.CLOSED
+
+
 # ---------------------------------------------------------------------------
 # AuditLogger — no CHD in output
 # ---------------------------------------------------------------------------

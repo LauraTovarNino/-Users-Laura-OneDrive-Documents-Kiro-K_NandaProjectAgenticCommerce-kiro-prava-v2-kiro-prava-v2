@@ -19,6 +19,7 @@ from nest_plugin_prava.errors import (
     CircuitOpenError,
     InsufficientFundsError,
     NetworkError,
+    PravaError,
     QuoteExpiredError,
     RefundNotAllowedError,
 )
@@ -327,6 +328,51 @@ async def test_circuit_open_raises_immediately() -> None:
             await client.get("/test")
 
     assert call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_5xx_raises_prava_error() -> None:
+    """A 500 response raises PravaError immediately without retry."""
+    client = make_client()
+
+    async def server_error(method: str, url: str, **kwargs):  # type: ignore
+        resp = MagicMock()
+        resp.status_code = 500
+        resp.text = "Internal Server Error"
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.request = server_error
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("nest_plugin_prava.client.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(PravaError) as exc_info:
+            await client.get("/test")
+
+    assert exc_info.value.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_map_422_handles_invalid_json() -> None:
+    """_map_422 falls back to empty body when resp.json() raises."""
+    client = make_client()
+
+    async def bad_json_422(method: str, url: str, **kwargs):  # type: ignore
+        resp = MagicMock()
+        resp.status_code = 422
+        resp.json.side_effect = ValueError("not json")
+        resp.text = "bad body"
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.request = bad_json_422
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("nest_plugin_prava.client.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(PravaError):
+            await client.post("/test", {})
 
 
 @pytest.mark.asyncio
